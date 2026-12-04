@@ -409,7 +409,7 @@ function updateTotals(){
 
 // ---------- scan animation ----------
 function scan(){
-  if(!P.Top.img && !P.Side.img){ alert('សូមបញ្ចូលរូបភាព ឬ ចុច Demo'); return; }
+  if(!P.Top.img && !P.Side.img){ flash(P.Top,'សូមបញ្ចូលរូបភាព ឬ ចុច Demo'); return; }
   for(const p of Object.values(P)) if(p.img && (!p.corners||p.corners.length<4)){ startPick(p); return; }
   cancelAnimationFrame(S.raf);
   S.scanning=true; S.u=0; P.Top.scanned=P.Side.scanned=false;
