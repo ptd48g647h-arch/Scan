@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="km">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Counting brick-pallet · Scan</title>
+<style>
+  :root{--bg:#0b0d12;--panel:#151922;--line:#262c38;--text:#e8ecf3;--muted:#8a93a6;
+        --green:#3ee06a;--yellow:#ffe23b;--orange:#ff9a2e;--blue:#4aa3ff;}
+  [hidden]{display:none!important}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;background:var(--bg);color:var(--text);
+    font-family:system-ui,-apple-system,"Noto Sans Khmer","Khmer OS",sans-serif}
+  header{display:flex;align-items:center;justify-content:center;padding:14px 12px 8px;
+    background:linear-gradient(180deg,#1a3a8a,#0b0d12)}
+  header h1{margin:0;font-size:24px;color:var(--green);letter-spacing:.3px}
+  main{max-width:1100px;margin:0 auto;padding:10px}
+  .stage{background:#000;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+  .heads{display:grid;grid-template-columns:1fr 1fr;font-size:13px;padding:6px 10px;gap:10px}
+  .heads b{color:var(--yellow);font-size:16px;margin-left:6px}
+  .heads .r{text-align:right}
+  .views{display:grid;grid-template-columns:1fr 1fr;gap:2px;background:#000}
+  .view{position:relative;aspect-ratio:4/3;background:#111 center/cover;overflow:hidden;touch-action:none}
+  .view canvas{position:absolute;inset:0;width:100%;height:100%}
+  .view .empty{position:absolute;inset:0;display:flex;flex-direction:column;gap:8px;
+    align-items:center;justify-content:center;color:var(--muted);font-size:13px;text-align:center;padding:10px}
+  .view .hint{position:absolute;left:6px;top:6px;right:6px;background:#000a;border-radius:6px;
+    padding:4px 8px;font-size:12px;color:var(--yellow);pointer-events:none}
+  .total{display:flex;align-items:baseline;justify-content:space-around;padding:10px 8px 8px;
+    font-size:15px;font-weight:600;gap:6px;flex-wrap:wrap}
+  .total .y{color:var(--yellow);font-size:20px}
+  .total .o{color:var(--orange);font-size:20px}
+  .total .big{color:var(--yellow);font-size:28px}
+  .bar{height:8px;background:#222}
+  .bar i{display:block;height:100%;width:0;background:var(--yellow);transition:width .1s linear}
+  .controls{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px}
+  .card h2{margin:0 0 8px;font-size:15px}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}
+  button,.btn{background:#222a38;color:var(--text);border:1px solid #33405a;border-radius:8px;
+    padding:9px 12px;font:inherit;font-size:14px;cursor:pointer}
+  button.primary{background:var(--green);color:#03210d;border-color:var(--green);font-weight:700}
+  button.warn{background:var(--yellow);color:#222;border-color:var(--yellow);font-weight:700}
+  button:disabled{opacity:.45}
+  label.num{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted)}
+  input[type=number]{width:64px;background:#0e1118;color:var(--text);border:1px solid #33405a;
+    border-radius:6px;padding:7px;font-size:15px}
+  input[type=file]{display:none}
+  .small{font-size:12px;color:var(--muted);line-height:1.5}
+  .actions{display:flex;gap:10px;justify-content:center;margin:12px 0;flex-wrap:wrap}
+  @media (max-width:720px){.controls{grid-template-columns:1fr}.views{grid-template-columns:1fr 1fr}
+    header h1{font-size:20px}.total{font-size:13px}.total .big{font-size:22px}}
+</style>
+</head>
+<body>
+<header><h1>Counting brick-pallet</h1></header>
+<main>
+  <div class="stage">
+    <div class="heads">
+      <div>TOP: bricks per layer <b id="hTop">0 / 0</b></div>
+      <div class="r">SIDE: stacked layers <b id="hSide">0</b></div>
+    </div>
+    <div class="views">
+      <div class="view" id="vTop"><canvas id="cTop"></canvas>
+        <div class="empty" id="eTop">📷 រូបពីលើ (TOP)<br>ថតរូប ឬ ជ្រើសរូបភាព</div>
+        <div class="hint" id="hintTop" hidden></div></div>
+      <div class="view" id="vSide"><canvas id="cSide"></canvas>
+        <div class="empty" id="eSide">📷 រូបពីចំហៀង (SIDE)<br>ថតរូប ឬ ជ្រើសរូបភាព</div>
+        <div class="hint" id="hintSide" hidden></div></div>
+    </div>
+    <div class="total">
+      <span><span class="y" id="tPer">0</span> bricks/layer</span>
+      <span>×</span>
+      <span><span class="o" id="tLay">0</span> layers</span>
+      <span>=</span>
+      <span class="big" id="tTot">0</span>
+      <span>TOTAL</span>
+    </div>
+    <div class="bar"><i id="prog"></i></div>
+  </div>
+
+  <div class="actions">
+    <button class="primary" id="scanBtn">▶ SCAN (រាប់)</button>
+    <button id="demoBtn">🧱 Demo</button>
+    <button id="resetBtn">↺ Reset</button>
+  </div>
+
+  <div class="controls">
+    <div class="card">
+      <h2>① TOP – ឥដ្ឋក្នុងមួយជាន់</h2>
+      <div class="row">
+        <label class="btn">📷 ថត / Photo<input type="file" accept="image/*" capture="environment" id="fTopCam"></label>
+        <label class="btn">🖼 Gallery<input type="file" accept="image/*" id="fTop"></label>
+      </div>
+      <div class="row">
+        <button id="cornTop">✛ កំណត់ជ្រុង 4</button>
+        <button id="autoTop">⚡ Auto</button>
+      </div>
+      <div class="row">
+        <label class="num">ជួរដេក (rows)<input type="number" id="rows" min="1" max="60" value="4"></label>
+        <label class="num">ជួរឈរ (cols)<input type="number" id="cols" min="1" max="60" value="10"></label>
+      </div>
+      <p class="small">ចុចលើជ្រុងទាំង 4 នៃផ្ទៃខាងលើ (ឆ្វេងលើ → ស្តាំលើ → ស្តាំក្រោម → ឆ្វេងក្រោម)។ អាចអូសជ្រុងដើម្បីកែ។ បន្ទាប់ពី scan ចុចលើប្រអប់ដើម្បីដក/បន្ថែមឥដ្ឋដែលខ្វះ។</p>
+    </div>
+    <div class="card">
+      <h2>② SIDE – ចំនួនជាន់</h2>
+      <div class="row">
+        <label class="btn">📷 ថត / Photo<input type="file" accept="image/*" capture="environment" id="fSideCam"></label>
+        <label class="btn">🖼 Gallery<input type="file" accept="image/*" id="fSide"></label>
+      </div>
+      <div class="row">
+        <button id="cornSide">✛ កំណត់ជ្រុង 4</button>
+        <button id="autoSide">⚡ Auto</button>
+      </div>
+      <div class="row">
+        <label class="num">ជាន់ (layers)<input type="number" id="layers" min="1" max="80" value="8"></label>
+      </div>
+      <p class="small">ចុចជ្រុងទាំង 4 នៃផ្ទៃចំហៀង (ពីជាន់លើបំផុតដល់ជាន់ក្រោមបំផុត)។ ចុចលើជាន់ណាមួយ ដើម្បីប្តូរពណ៌ (ជាន់មានរន្ធ = ទឹកក្រូច)។</p>
+    </div>
+  </div>
+</main>
+
+<script>
+(() => {
+const $ = id => document.getElementById(id);
+const GREEN = '#3ee06a', ORANGE = '#ff9a2e', BLUE = '#4aa3ff', YELLOW = '#ffe23b';
+
+// ---------- state ----------
+function makePanel(key){
+  return { key, img:null, canvas:$('c'+key), view:$('v'+key), empty:$('e'+key), hint:$('hint'+key),
+           corners:null, picking:false, drag:-1, scanned:false };
+}
+const P = { Top: makePanel('Top'), Side: makePanel('Side') };
+const S = { u:0, scanning:false, raf:0, off:new Set(), holeLayers:new Set() };
+
+// ---------- geometry ----------
+const lerp = (a,b,t)=>({x:a.x+(b.x-a.x)*t, y:a.y+(b.y-a.y)*t});
+// bilinear point inside quad [tl,tr,br,bl], u along width, v along height
+function qpt(q,u,v){ return lerp(lerp(q[0],q[1],u), lerp(q[3],q[2],u), v); }
+
+// image -> canvas mapping (contain)
+function fit(p){
+  const c=p.canvas, W=c.width, H=c.height, iw=p.img.width, ih=p.img.height;
+  const s=Math.min(W/iw,H/ih); return {s, ox:(W-iw*s)/2, oy:(H-ih*s)/2};
+}
+const toCv=(p,pt)=>{const f=fit(p);return {x:f.ox+pt.x*f.s,y:f.oy+pt.y*f.s};};
+const toImg=(p,pt)=>{const f=fit(p);return {x:(pt.x-f.ox)/f.s,y:(pt.y-f.oy)/f.s};};
+
+function resize(){
+  for(const p of Object.values(P)){
+    const r=p.view.getBoundingClientRect(), d=window.devicePixelRatio||1;
+    p.canvas.width=Math.round(r.width*d); p.canvas.height=Math.round(r.height*d);
+  }
+  drawAll();
+}
+window.addEventListener('resize', resize);
+
+// ---------- loading ----------
+function loadImage(p, src){
+  const im=new Image();
+  im.onload=()=>{
+    p.img=im; p.empty.hidden=true; p.scanned=false;
+    p.corners=defaultQuad(im);
+    S.off.clear(); S.u=0;
+    if(p.key==='Top') S.off.clear(); else S.holeLayers.clear();
+    drawAll(); updateTotals();
+    startPick(p);
+  };
+  im.src=src;
+}
+function defaultQuad(im){
+  const w=im.width,h=im.height;
+  return [{x:w*.15,y:h*.15},{x:w*.85,y:h*.15},{x:w*.85,y:h*.85},{x:w*.15,y:h*.85}];
+}
+function bindFile(inp,p){ inp.addEventListener('change',e=>{
+  const f=e.target.files[0]; if(!f) return;
+  const r=new FileReader(); r.onload=()=>loadImage(p,r.result); r.readAsDataURL(f); inp.value='';
+});}
+bindFile($('fTop'),P.Top); bindFile($('fTopCam'),P.Top);
+bindFile($('fSide'),P.Side); bindFile($('fSideCam'),P.Side);
+
+// ---------- corner picking / dragging / tapping ----------
+function startPick(p){
+  if(!p.img) return;
+  p.picking=true; p.corners=[]; p.scanned=false;
+  p.hint.hidden=false; p.hint.textContent='ចុចជ្រុង 1/4 : ឆ្វេងលើ';
+  drawAll();
+}
+const cornerNames=['ឆ្វេងលើ','ស្តាំលើ','ស្តាំក្រោម','ឆ្វេងក្រោម'];
+function evPt(p,e){
+  const r=p.canvas.getBoundingClientRect(), d=p.canvas.width/r.width;
+  return {x:(e.clientX-r.left)*d, y:(e.clientY-r.top)*d};
+}
+function pointInQuad(pt,q){ // ray-cast
+  let inside=false;
+  for(let i=0,j=3;i<4;j=i++){
+    const a=q[i],b=q[j];
+    if(((a.y>pt.y)!==(b.y>pt.y)) && pt.x < (b.x-a.x)*(pt.y-a.y)/(b.y-a.y)+a.x) inside=!inside;
+  }
+  return inside;
+}
+// invert bilinear quad numerically: find (u,v) such that qpt(q,u,v)=pt
+function invQuad(q,pt){
+  let u=.5,v=.5;
+  for(let k=0;k<30;k++){
+    const p0=qpt(q,u,v), e=1e-4;
+    const pu=qpt(q,u+e,v), pv=qpt(q,u,v+e);
+    const a=(pu.x-p0.x)/e, b=(pv.x-p0.x)/e, c=(pu.y-p0.y)/e, d=(pv.y-p0.y)/e;
+    const det=a*d-b*c; if(Math.abs(det)<1e-9) break;
+    const dx=pt.x-p0.x, dy=pt.y-p0.y;
+    u+=( d*dx-b*dy)/det; v+=(-c*dx+a*dy)/det;
+  }
+  return {u,v};
+}
+for(const p of Object.values(P)){
+  const c=p.canvas;
+  c.addEventListener('pointerdown',e=>{
+    if(!p.img) return;
+    const cp=evPt(p,e);
+    if(p.picking){
+      p.corners.push(toImg(p,cp));
+      if(p.corners.length<4) p.hint.textContent=`ចុចជ្រុង ${p.corners.length+1}/4 : ${cornerNames[p.corners.length]}`;
+      else { p.picking=false; p.hint.hidden=true; autoDetect(p); }
+      drawAll(); return;
+    }
+    if(!p.corners||p.corners.length<4) return;
+    // drag corner?
+    const f=fit(p), R=28*(window.devicePixelRatio||1);
+    const idx=p.corners.findIndex(q=>{const s=toCv(p,q);return Math.hypot(s.x-cp.x,s.y-cp.y)<R;});
+    if(idx>=0){ p.drag=idx; c.setPointerCapture(e.pointerId); return; }
+    // tap a cell to toggle
+    if(p.scanned){
+      const q=p.corners.map(x=>toCv(p,x));
+      if(!pointInQuad(cp,q)) return;
+      const {u,v}=invQuad(q,cp);
+      if(p.key==='Top'){
+        const R_=+$('rows').value, C_=+$('cols').value;
+        const id=Math.min(R_-1,Math.floor(v*R_))*C_+Math.min(C_-1,Math.floor(u*C_));
+        S.off.has(id)?S.off.delete(id):S.off.add(id);
+      } else {
+        const L=+$('layers').value, i=Math.min(L-1,Math.floor(v*L))+1;
+        S.holeLayers.has(i)?S.holeLayers.delete(i):S.holeLayers.add(i);
+      }
+      drawAll(); updateTotals();
+    }
+  });
+  c.addEventListener('pointermove',e=>{
+    if(p.drag<0) return;
+    p.corners[p.drag]=toImg(p,evPt(p,e)); drawAll();
+  });
+  const end=()=>{ if(p.drag>=0){p.drag=-1;} };
+  c.addEventListener('pointerup',end); c.addEventListener('pointercancel',end);
+}
+$('cornTop').onclick=()=>startPick(P.Top);
+$('cornSide').onclick=()=>startPick(P.Side);
+$('autoTop').onclick=()=>autoDetect(P.Top,true);
+$('autoSide').onclick=()=>autoDetect(P.Side,true);
+
+// ---------- auto-detect via periodicity of edges in rectified region ----------
+function rectify(p, W, H){
+  const im=p.img, oc=document.createElement('canvas');
+  const sc=Math.min(1, 900/Math.max(im.width,im.height));
+  oc.width=Math.round(im.width*sc); oc.height=Math.round(im.height*sc);
+  const ox=oc.getContext('2d',{willReadFrequently:true}); ox.drawImage(im,0,0,oc.width,oc.height);
+  const src=ox.getImageData(0,0,oc.width,oc.height).data, sw=oc.width, sh=oc.height;
+  const g=new Float32Array(W*H), q=p.corners;
+  for(let y=0;y<H;y++) for(let x=0;x<W;x++){
+    const pt=qpt(q,(x+.5)/W,(y+.5)/H);
+    const ix=Math.max(0,Math.min(sw-1,Math.round(pt.x*sc))), iy=Math.max(0,Math.min(sh-1,Math.round(pt.y*sc)));
+    const k=(iy*sw+ix)*4; g[y*W+x]=.299*src[k]+.587*src[k+1]+.114*src[k+2];
+  }
+  return g;
+}
+function profile(g,W,H,axis){ // axis 'x': vertical edges summed per column
+  const n=axis==='x'?W:H, out=new Float32Array(n);
+  for(let y=1;y<H-1;y++) for(let x=1;x<W-1;x++){
+    const d = axis==='x' ? Math.abs(g[y*W+x+1]-g[y*W+x-1]) : Math.abs(g[(y+1)*W+x]-g[(y-1)*W+x]);
+    out[axis==='x'?x:y]+=d;
+  }
+  return out;
+}
+// estimate number of repeating units along a profile using autocorrelation + harmonic check
+function countUnits(prof, minN, maxN){
+  const n=prof.length; let m=0; for(const v of prof) m+=v; m/=n;
+  // detrend with moving average
+  const w=Math.max(3,Math.round(n/minN/2)|1), d=new Float32Array(n);
+  for(let i=0;i<n;i++){ let s=0,c=0; for(let j=i-w;j<=i+w;j++) if(j>=0&&j<n){s+=prof[j];c++;} d[i]=prof[i]-s/c; }
+  const scores=[]; let best=0;
+  for(let N=minN;N<=maxN;N++){
+    const per=n/N; let re=0,im=0;
+    for(let i=0;i<n;i++){ const a=2*Math.PI*i/per; re+=d[i]*Math.cos(a); im+=d[i]*Math.sin(a); }
+    const sc=Math.hypot(re,im); scores.push([N,sc]); if(sc>best) best=sc;
+  }
+  // harmonics (2N,3N…) of the true count are also strong; take the smallest strong peak
+  let bestN=minN;
+  for(let k=0;k<scores.length;k++){
+    const [N,sc]=scores[k], l=scores[k-1]?.[1]??0, r=scores[k+1]?.[1]??0;
+    if(sc>=0.55*best && sc>=l && sc>=r){ bestN=N; break; }
+  }
+  return bestN;
+}
+function autoDetect(p, force){
+  if(!p.img||!p.corners||p.corners.length<4) return;
+  if(p.key==='Top'){
+    const W=320,H=Math.round(320*quadAspect(p.corners)); const Hc=Math.max(40,Math.min(640,H));
+    const g=rectify(p,W,Hc);
+    $('cols').value=countUnits(profile(g,W,Hc,'x'),2,30);
+    $('rows').value=countUnits(profile(g,W,Hc,'y'),1,20);
+  } else {
+    const W=200,H=400; const g=rectify(p,W,H);
+    $('layers').value=countUnits(profile(g,W,H,'y'),2,30);
+  }
+  p.scanned=false; S.off.clear(); updateTotals(); drawAll();
+  if(force) flash(p,'⚡ Auto រកឃើញ – កែលេខបានបើមិនត្រូវ');
+}
+function quadAspect(q){
+  const w=(Math.hypot(q[1].x-q[0].x,q[1].y-q[0].y)+Math.hypot(q[2].x-q[3].x,q[2].y-q[3].y))/2;
+  const h=(Math.hypot(q[3].x-q[0].x,q[3].y-q[0].y)+Math.hypot(q[2].x-q[1].x,q[2].y-q[1].y))/2;
+  return h/w;
+}
+function flash(p,msg){ p.hint.hidden=false; p.hint.textContent=msg; clearTimeout(p._t); p._t=setTimeout(()=>{if(!p.picking)p.hint.hidden=true;},2200); }
+
+// ---------- drawing ----------
+function drawImage(p){
+  const c=p.canvas, x=c.getContext('2d');
+  x.fillStyle='#111'; x.fillRect(0,0,c.width,c.height);
+  if(!p.img) return x;
+  const f=fit(p); x.drawImage(p.img,f.ox,f.oy,p.img.width*f.s,p.img.height*f.s);
+  return x;
+}
+function poly(x,pts){ x.beginPath(); pts.forEach((q,i)=>i?x.lineTo(q.x,q.y):x.moveTo(q.x,q.y)); x.closePath(); }
+function drawHandles(p,x){
+  if(!p.corners) return;
+  const d=window.devicePixelRatio||1, q=p.corners.map(c=>toCv(p,c));
+  if(q.length===4 && !p.scanned){ x.strokeStyle=YELLOW; x.lineWidth=2*d; x.setLineDash([6*d,4*d]); poly(x,q); x.stroke(); x.setLineDash([]); }
+  q.forEach((c,i)=>{ x.fillStyle=YELLOW; x.beginPath(); x.arc(c.x,c.y,7*d,0,7); x.fill();
+    x.fillStyle='#000'; x.font=`bold ${10*d}px sans-serif`; x.textAlign='center'; x.textBaseline='middle'; x.fillText(i+1,c.x,c.y); });
+}
+function scanLine(p,x,yImgFrac){
+  const q=p.corners.map(c=>toCv(p,c)), d=window.devicePixelRatio||1;
+  const a=lerp(q[0],q[3],yImgFrac), b=lerp(q[1],q[2],yImgFrac);
+  const g=x.createLinearGradient(0,a.y-20*d,0,a.y);
+  x.strokeStyle='rgba(62,224,106,.95)'; x.lineWidth=3*d; x.shadowColor=GREEN; x.shadowBlur=14*d;
+  x.beginPath(); x.moveTo(a.x-10*d,a.y); x.lineTo(b.x+10*d,b.y); x.stroke(); x.shadowBlur=0;
+}
+function drawTop(){
+  const p=P.Top, x=drawImage(p); if(!p.img) return 0;
+  let n=0;
+  const ok=p.corners&&p.corners.length===4&&!p.picking;
+  if(ok && (p.scanned||S.scanning)){
+    const R=+$('rows').value, C=+$('cols').value, q=p.corners.map(c=>toCv(p,c)), d=window.devicePixelRatio||1;
+    const vScan=S.scanning?S.u*1.15:2;
+    for(let r=0;r<R;r++) for(let c=0;c<C;c++){
+      const id=r*C+c, cy=(r+.5)/R;
+      if(cy>vScan) continue;
+      const pad=.04, cell=[qpt(q,(c+pad)/C,(r+pad)/R),qpt(q,(c+1-pad)/C,(r+pad)/R),qpt(q,(c+1-pad)/C,(r+1-pad)/R),qpt(q,(c+pad)/C,(r+1-pad)/R)];
+      const off=S.off.has(id);
+      poly(x,cell);
+      if(off){ x.fillStyle='rgba(255,60,60,.25)'; x.fill(); x.strokeStyle='rgba(255,80,80,.9)'; }
+      else { x.fillStyle='rgba(62,224,106,.12)'; x.fill(); x.strokeStyle=GREEN; n++; }
+      x.lineWidth=1.6*d; x.stroke();
+      const ctr=qpt(q,(c+.5)/C,(r+.5)/R);
+      const cw=Math.hypot(cell[1].x-cell[0].x,cell[1].y-cell[0].y);
+      x.font=`600 ${Math.max(8*d,Math.min(16*d,cw*.38))}px sans-serif`; x.textAlign='center'; x.textBaseline='middle';
+      x.fillStyle='#000a'; x.fillText(off?'✕':n,ctr.x+1,ctr.y+1); x.fillStyle=off?'#ff8080':'#fff'; x.fillText(off?'✕':n,ctr.x,ctr.y);
+    }
+    if(S.scanning && S.u<1) scanLine(p,x,Math.min(1,S.u*1.15));
+  }
+  if(!p.scanned && !S.scanning) drawHandles(p,x);
+  else if(!S.scanning) drawHandles(p,x);
+  return n;
+}
+function drawSide(){
+  const p=P.Side, x=drawImage(p); if(!p.img) return 0;
+  const ok=p.corners&&p.corners.length===4&&!p.picking;
+  let n=0;
+  if(ok && (p.scanned||S.scanning)){
+    const L=+$('layers').value, q=p.corners.map(c=>toCv(p,c)), d=window.devicePixelRatio||1;
+    const vScan=S.scanning?Math.max(0,(S.u-.1)*1.15):2;
+    x.save(); x.globalAlpha=.32;
+    for(let i=0;i<L;i++){ if((i+.5)/L>vScan) continue;
+      poly(x,[qpt(q,0,i/L),qpt(q,1,i/L),qpt(q,1,(i+1)/L),qpt(q,0,(i+1)/L)]);
+      x.fillStyle=S.holeLayers.has(i+1)?ORANGE:BLUE; x.fill(); }
+    x.restore();
+    for(let i=0;i<L;i++){ if((i+.5)/L>vScan) continue; n++;
+      poly(x,[qpt(q,0,i/L),qpt(q,1,i/L),qpt(q,1,(i+1)/L),qpt(q,0,(i+1)/L)]);
+      x.strokeStyle='#fff'; x.lineWidth=1.2*d; x.stroke();
+      const c=qpt(q,.5,(i+.5)/L), h=Math.hypot(qpt(q,.5,(i+1)/L).x-qpt(q,.5,i/L).x,qpt(q,.5,(i+1)/L).y-qpt(q,.5,i/L).y);
+      const r=Math.max(7*d,Math.min(16*d,h*.38));
+      x.fillStyle='#000'; x.beginPath(); x.arc(c.x,c.y,r,0,7); x.fill();
+      x.strokeStyle='#fff'; x.lineWidth=1.5*d; x.stroke();
+      x.fillStyle='#fff'; x.font=`700 ${r*1.1}px sans-serif`; x.textAlign='center'; x.textBaseline='middle'; x.fillText(i+1,c.x,c.y+.5);
+    }
+    if(S.scanning && S.u<1) scanLine(p,x,Math.min(1,vScan));
+  }
+  if(!S.scanning) drawHandles(p,x);
+  return n;
+}
+let lastTop=0,lastSide=0;
+function drawAll(){ lastTop=drawTop(); lastSide=drawSide(); updateTotals(); }
+function updateTotals(){
+  const total=(+$('rows').value)*(+$('cols').value);
+  const per=lastTop, lay=lastSide;
+  $('hTop').textContent=`${per} / ${total}`;
+  $('hSide').textContent=lay;
+  $('tPer').textContent=per; $('tLay').textContent=lay; $('tTot').textContent=per*lay;
+}
+['rows','cols','layers'].forEach(id=>$(id).addEventListener('input',()=>{S.off.clear();drawAll();}));
+
+// ---------- scan animation ----------
+function scan(){
+  if(!P.Top.img && !P.Side.img){ alert('សូមបញ្ចូលរូបភាព ឬ ចុច Demo'); return; }
+  for(const p of Object.values(P)) if(p.img && (!p.corners||p.corners.length<4)){ startPick(p); return; }
+  cancelAnimationFrame(S.raf);
+  S.scanning=true; S.u=0; P.Top.scanned=P.Side.scanned=false;
+  const t0=performance.now(), dur=4200;
+  $('scanBtn').disabled=true;
+  const step=t=>{
+    S.u=Math.min(1,(t-t0)/dur); $('prog').style.width=(S.u*100)+'%';
+    drawAll();
+    if(S.u<1) S.raf=requestAnimationFrame(step);
+    else { S.scanning=false; P.Top.scanned=!!P.Top.img; P.Side.scanned=!!P.Side.img; drawAll();
+      $('scanBtn').disabled=false; if(navigator.vibrate) navigator.vibrate(60); }
+  };
+  S.raf=requestAnimationFrame(step);
+}
+$('scanBtn').onclick=scan;
+$('resetBtn').onclick=()=>{ cancelAnimationFrame(S.raf); S.scanning=false; S.u=0; S.off.clear(); S.holeLayers.clear();
+  for(const p of Object.values(P)){ p.img=null; p.corners=null; p.scanned=false; p.picking=false; p.empty.hidden=false; p.hint.hidden=true; }
+  $('prog').style.width='0'; drawAll(); };
+
+// ---------- demo images (generated) ----------
+function brickTex(x,X,Y,w,h,base,rnd){
+  x.fillStyle=base; x.fillRect(X,Y,w,h);
+  for(let k=0;k<w*h/40;k++){ const v=rnd()*60|0; x.fillStyle=`rgba(${v},${v},${v},.15)`; x.fillRect(X+rnd()*w,Y+rnd()*h,1.5,1.5); }
+}
+function demo(){
+  let s=7; const rnd=()=>(s=(s*16807)%2147483647)/2147483647;
+  // TOP
+  const a=document.createElement('canvas'); a.width=800; a.height=600; let x=a.getContext('2d');
+  x.fillStyle='#6b5a48'; x.fillRect(0,0,800,600);
+  for(let k=0;k<3000;k++){x.fillStyle=`rgba(0,0,0,${rnd()*.25})`;x.fillRect(rnd()*800,rnd()*600,3,3);}
+  const R=4,C=10, X0=90,Y0=80, bw=62, bh=108;
+  for(let r=0;r<R;r++) for(let c=0;c<C;c++) brickTex(x,X0+c*bw+2,Y0+r*bh+2,bw-4,bh-4,'#c9c6bd',rnd);
+  // SIDE
+  const b=document.createElement('canvas'); b.width=800; b.height=600; x=b.getContext('2d');
+  const sky=x.createLinearGradient(0,0,0,600); sky.addColorStop(0,'#8fa9c4'); sky.addColorStop(1,'#5a4a3a');
+  x.fillStyle=sky; x.fillRect(0,0,800,600);
+  const L=8, sx=180, sy=90, sw=440, lh=52;
+  for(let i=0;i<L;i++){
+    brickTex(x,sx,sy+i*lh+2,sw,lh-4,i%2?'#d98a4a':'#cf7f40',rnd);
+    for(let j=0;j<11;j++){ x.fillStyle='#4a2a14'; x.fillRect(sx+12+j*39,sy+i*lh+16,14,18); }
+    x.fillStyle='#e2ddd2'; x.fillRect(sx,sy+i*lh+lh-5,sw,4);
+  }
+  x.fillStyle='#3b2c1f'; x.fillRect(sx-10,sy+L*lh,sw+20,24);
+  const go=()=>{
+    P.Top.corners=[{x:X0,y:Y0},{x:X0+C*bw,y:Y0},{x:X0+C*bw,y:Y0+R*bh},{x:X0,y:Y0+R*bh}];
+    P.Side.corners=[{x:sx,y:sy},{x:sx+sw,y:sy},{x:sx+sw,y:sy+L*lh},{x:sx,y:sy+L*lh}];
+    for(const p of Object.values(P)){p.empty.hidden=true;p.picking=false;p.hint.hidden=true;}
+    autoDetect(P.Top); autoDetect(P.Side); scan();
+  };
+  let n=0; const done=()=>{if(++n===2)go();};
+  const i1=new Image(); i1.onload=()=>{P.Top.img=i1;done();}; i1.src=a.toDataURL();
+  const i2=new Image(); i2.onload=()=>{P.Side.img=i2;done();}; i2.src=b.toDataURL();
+}
+$('demoBtn').onclick=demo;
+
+resize();
+})();
+</script>
+</body>
+</html>
