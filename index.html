@@ -42,6 +42,13 @@
   button.primary{background:var(--green);color:#03210d;border-color:var(--green);font-weight:700}
   button.warn{background:var(--yellow);color:#222;border-color:var(--yellow);font-weight:700}
   button:disabled{opacity:.45}
+  button.ai{background:linear-gradient(135deg,#7b5cff,#3aa0ff);border-color:#7b5cff;color:#fff;font-weight:700}
+  .aibox{background:var(--panel);border:1px solid #4b3fa0;border-radius:10px;padding:10px 12px;margin-bottom:10px;font-size:14px;line-height:1.6}
+  .aihead{display:flex;gap:10px;align-items:center;margin-bottom:4px}
+  .aihead span{color:var(--muted);flex:1}
+  .aibox .ok{color:var(--green)} .aibox .bad{color:#ff7b7b}
+  .aibox dl{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;margin:6px 0}
+  .aibox dt{color:var(--muted)} .aibox dd{margin:0}
   label.num{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted)}
   input[type=number]{width:64px;background:#0e1118;color:var(--text);border:1px solid #33405a;
     border-radius:6px;padding:7px;font-size:15px}
@@ -80,9 +87,15 @@
   </div>
 
   <div class="actions">
+    <button class="ai" id="aiBtn">🤖 AI Scan</button>
     <button class="primary" id="scanBtn">▶ SCAN (រាប់)</button>
     <button id="demoBtn">🧱 Demo</button>
     <button id="resetBtn">↺ Reset</button>
+  </div>
+
+  <div class="aibox" id="aiBox" hidden>
+    <div class="aihead"><b>🤖 AI</b><span id="aiStatus"></span><button id="aiStop" hidden>■ Stop</button></div>
+    <div id="aiOut"></div>
   </div>
 
   <div class="controls">
@@ -164,7 +177,7 @@ function loadImage(p, src){
     S.off.clear(); S.u=0;
     if(p.key==='Top') S.off.clear(); else S.holeLayers.clear();
     drawAll(); updateTotals();
-    startPick(p);
+    flash(p, AI_OK ? 'ចុច 🤖 AI Scan ឬ ✛ កំណត់ជ្រុង 4' : 'ចុច ✛ កំណត់ជ្រុង 4');
   };
   im.src=src;
 }
@@ -464,6 +477,98 @@ function demo(){
   const i2=new Image(); i2.onload=()=>{P.Side.img=i2;done();}; i2.src=b.toDataURL();
 }
 $('demoBtn').onclick=demo;
+
+// ---------- AI (Claude vision) ----------
+let AI_OK=false, sampleFn=null, aiCtl=null;
+const aiBtn=$('aiBtn'); aiBtn.hidden=true;
+(async()=>{
+  try{
+    if(!window.claude) return;
+    sampleFn=await claude.use('sample'); if(!sampleFn) return;
+    const lim=await sampleFn.limits().catch(()=>null);
+    if(!lim||!lim.images) return;
+    AI_OK=true; aiBtn.hidden=false;
+  }catch(e){}
+})();
+function imgBlob(im){
+  return new Promise(res=>{
+    const c=document.createElement('canvas'), s=Math.min(1,1600/Math.max(im.width,im.height));
+    c.width=Math.round(im.width*s); c.height=Math.round(im.height*s);
+    c.getContext('2d').drawImage(im,0,0,c.width,c.height);
+    c.toBlob(b=>res(b),'image/jpeg',.9);
+  });
+}
+const esc=t=>String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function aiMsg(code){
+  return ({not_granted:'អ្នកមិនបានអនុញ្ញាតឲ្យប្រើ AI ទេ។',rate_limited:'ប្រើ AI ច្រើនពេក សូមរង់ចាំបន្តិចសិនហើយសាកម្តងទៀត។',
+    image_rejected:'រូបភាពមិនអាចប្រើបាន សូមថតម្តងទៀត។',invalid_json:'AI ឆ្លើយមិនត្រូវទម្រង់ សូមចុចម្តងទៀត។',
+    session_expired:'សូម sign in ម្តងទៀត។',refused:'AI មិនអាចវិភាគរូបនេះបាន។'})[code]||'មានបញ្ហា សូមសាកម្តងទៀត។';
+}
+const PROMPT=(hasTop,hasSide)=>`You are counting bricks on a brick pallet from photos.
+${hasTop&&hasSide?'Image 1 is the TOP view (looking down at the top layer). Image 2 is the SIDE view (showing the stacked layers).':
+  hasTop?'The only image is the TOP view (top layer of the pallet seen from above).':'The only image is the SIDE view (stacked layers seen from the side).'}
+
+Tasks:
+1. Check whether the bricks are all the same kind/size (uniform), so that counting one layer and multiplying by the number of layers is valid.
+${hasTop?`2. TOP: the top layer is a grid of bricks. Count rows (front-to-back) and columns (left-to-right) of bricks on the top face. Give the 4 corners of the top face of the brick grid as fractions of the image width/height (0..1), in order top-left, top-right, bottom-right, bottom-left. List any missing brick positions as 0-based row-major cell indices (index = row*cols + col).`:''}
+${hasSide?`3. SIDE: count how many horizontal layers of bricks are stacked (exclude the wooden pallet). Give the 4 corners of the side face of the stack as fractions (0..1): top-left, top-right, bottom-right, bottom-left, with the top edge at the top of the highest layer. If some layers differ (e.g. bricks with visible holes vs solid), list those 1-based layer numbers (from the top) as hole_layers.`:''}
+
+Reply with ONLY this JSON (omit a section if its image is missing):
+{"uniform":true,"uniform_reason":"short reason",
+ "top":{"rows":4,"cols":10,"corners":[[0.1,0.1],[0.9,0.1],[0.9,0.9],[0.1,0.9]],"missing":[]},
+ "side":{"layers":8,"corners":[[0.1,0.1],[0.9,0.1],[0.9,0.9],[0.1,0.9]],"hole_layers":[]},
+ "confidence":"high|medium|low",
+ "note_km":"one or two short sentences in Khmer explaining the count"}`;
+function setCorners(p,c){
+  if(!Array.isArray(c)||c.length!==4) return false;
+  const q=c.map(v=>({x:Math.max(0,Math.min(1,+v[0]))*p.img.width,y:Math.max(0,Math.min(1,+v[1]))*p.img.height}));
+  if(q.some(v=>!isFinite(v.x)||!isFinite(v.y))) return false;
+  p.corners=q; p.picking=false; p.hint.hidden=true; return true;
+}
+const clampInt=(v,a,b)=>Math.max(a,Math.min(b,Math.round(+v)||0));
+aiBtn.onclick=async()=>{
+  if(!sampleFn) return;
+  const T=P.Top, Sd=P.Side;
+  if(!T.img&&!Sd.img){ flash(T,'សូមថតរូប TOP និង SIDE ជាមុនសិន'); return; }
+  const box=$('aiBox'), st=$('aiStatus'), out=$('aiOut'), stop=$('aiStop');
+  box.hidden=false; out.textContent=''; st.textContent='AI កំពុងវិភាគរូប… (Thinking…)';
+  aiBtn.disabled=true; $('scanBtn').disabled=true; stop.hidden=false;
+  aiCtl=new AbortController(); stop.onclick=()=>aiCtl.abort();
+  try{
+    const imgs=[]; if(T.img) imgs.push(await imgBlob(T.img)); if(Sd.img) imgs.push(await imgBlob(Sd.img));
+    const r=await sampleFn.json(PROMPT(!!T.img,!!Sd.img),{images:imgs,signal:aiCtl.signal,modelTier:'default'});
+    if(!r||typeof r!=='object') throw {code:'invalid_json'};
+    S.off.clear(); S.holeLayers.clear();
+    if(T.img&&r.top){
+      $('rows').value=clampInt(r.top.rows,1,60); $('cols').value=clampInt(r.top.cols,1,60);
+      setCorners(T,r.top.corners);
+      const n=+$('rows').value*+$('cols').value;
+      (Array.isArray(r.top.missing)?r.top.missing:[]).forEach(i=>{i=Math.round(+i); if(i>=0&&i<n) S.off.add(i);});
+    }
+    if(Sd.img&&r.side){
+      $('layers').value=clampInt(r.side.layers,1,80);
+      setCorners(Sd,r.side.corners);
+      (Array.isArray(r.side.hole_layers)?r.side.hole_layers:[]).forEach(i=>{i=Math.round(+i); if(i>=1&&i<=+$('layers').value) S.holeLayers.add(i);});
+    }
+    const per=+$('rows').value*+$('cols').value-S.off.size, lay=Sd.img?+$('layers').value:1;
+    const uni=r.uniform!==false;
+    st.textContent='រួចរាល់ ✓';
+    out.innerHTML=`<dl>
+      <dt>ឥដ្ឋដូចៗគ្នា?</dt><dd class="${uni?'ok':'bad'}">${uni?'✓ បាទ ដូចគ្នា':'✕ មិនដូចគ្នា – សូមពិនិត្យ'} <small>${esc(r.uniform_reason||'')}</small></dd>
+      ${T.img?`<dt>ឥដ្ឋ/ជាន់</dt><dd>${esc($('rows').value)} × ${esc($('cols').value)}${S.off.size?` − ${S.off.size} ខ្វះ`:''} = <b>${per}</b></dd>`:''}
+      ${Sd.img?`<dt>ជាន់</dt><dd><b>${lay}</b></dd>`:''}
+      <dt>សរុប</dt><dd><b style="color:var(--yellow)">${per} × ${lay} = ${per*lay}</b></dd>
+      <dt>ទំនុកចិត្ត</dt><dd>${esc(r.confidence||'-')}</dd></dl>
+      ${r.note_km?`<div>${esc(r.note_km)}</div>`:''}
+      <div class="small">AI អាចខុស – អាចអូសជ្រុង ឬកែលេខ ហើយចុច ▶ SCAN ម្តងទៀត។</div>`;
+    aiBtn.disabled=false; stop.hidden=true;
+    scan();
+  }catch(e){
+    st.textContent=''; aiBtn.disabled=false; $('scanBtn').disabled=false; stop.hidden=true;
+    out.textContent = e&&e.code==='cancelled' ? 'បានឈប់។' : aiMsg(e&&e.code);
+    if(e&&(e.code==='not_granted'||e.code==='sampling_disabled'||e.code==='images_unavailable')) aiBtn.hidden=true;
+  }
+};
 
 resize();
 })();
