@@ -49,6 +49,8 @@
   .aibox .ok{color:var(--green)} .aibox .bad{color:#ff7b7b}
   .aibox dl{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;margin:6px 0}
   .aibox dt{color:var(--muted)} .aibox dd{margin:0}
+  .step{display:inline-flex;align-items:center;gap:2px}
+  .step button{padding:6px 0;width:34px;font-size:18px;line-height:1}
   label.num{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted)}
   input[type=number]{width:64px;background:#0e1118;color:var(--text);border:1px solid #33405a;
     border-radius:6px;padding:7px;font-size:15px}
@@ -113,6 +115,10 @@
         <label class="num">ជួរដេក (rows)<input type="number" id="rows" min="1" max="60" value="4"></label>
         <label class="num">ជួរឈរ (cols)<input type="number" id="cols" min="1" max="60" value="10"></label>
       </div>
+      <div class="row">
+        <label class="num" style="flex:1">ចំនួនក្នុងជួរនីមួយៗ<input type="text" id="rowCounts" inputmode="numeric" placeholder="ឧ. 10,10,10,9 (ទទេ = ដូចគ្នា)" style="flex:1;min-width:0;background:#0e1118;color:var(--text);border:1px solid #33405a;border-radius:6px;padding:7px;font-size:15px"></label>
+      </div>
+      <div class="row"><button id="aiTop" class="ai" hidden>🔍 AI ពិនិត្យ TOP ម្តងទៀត</button></div>
       <p class="small">ចុចលើជ្រុងទាំង 4 នៃផ្ទៃខាងលើ (ឆ្វេងលើ → ស្តាំលើ → ស្តាំក្រោម → ឆ្វេងក្រោម)។ អាចអូសជ្រុងដើម្បីកែ។ បន្ទាប់ពី scan ចុចលើប្រអប់ដើម្បីដក/បន្ថែមឥដ្ឋដែលខ្វះ។</p>
     </div>
     <div class="card">
@@ -148,8 +154,27 @@ const S = { u:0, scanning:false, raf:0, off:new Set(), holeLayers:new Set() };
 
 // ---------- geometry ----------
 const lerp = (a,b,t)=>({x:a.x+(b.x-a.x)*t, y:a.y+(b.y-a.y)*t});
-// bilinear point inside quad [tl,tr,br,bl], u along width, v along height
-function qpt(q,u,v){ return lerp(lerp(q[0],q[1],u), lerp(q[3],q[2],u), v); }
+// perspective (homography) map from unit square to quad [tl,tr,br,bl]:
+// far bricks look smaller in a photo, so the grid must follow perspective, not split evenly
+const Hcache=new WeakMap();
+function homog(q){
+  let m=Hcache.get(q); if(m) return m;
+  const [p0,p1,p2,p3]=q;
+  const dx1=p1.x-p2.x, dx2=p3.x-p2.x, dx3=p0.x-p1.x+p2.x-p3.x;
+  const dy1=p1.y-p2.y, dy2=p3.y-p2.y, dy3=p0.y-p1.y+p2.y-p3.y;
+  let a,b,c,d,e,f,g=0,h=0;
+  const det=dx1*dy2-dx2*dy1;
+  if((Math.abs(dx3)<1e-9&&Math.abs(dy3)<1e-9)||Math.abs(det)<1e-12){
+    a=p1.x-p0.x; b=p2.x-p1.x; c=p0.x; d=p1.y-p0.y; e=p2.y-p1.y; f=p0.y;
+  } else {
+    g=(dx3*dy2-dx2*dy3)/det; h=(dx1*dy3-dx3*dy1)/det;
+    a=p1.x-p0.x+g*p1.x; b=p3.x-p0.x+h*p3.x; c=p0.x;
+    d=p1.y-p0.y+g*p1.y; e=p3.y-p0.y+h*p3.y; f=p0.y;
+  }
+  m={a,b,c,d,e,f,g,h}; Hcache.set(q,m); return m;
+}
+function qpt(q,u,v){ const m=homog(q), w=m.g*u+m.h*v+1;
+  return {x:(m.a*u+m.b*v+m.c)/w, y:(m.d*u+m.e*v+m.f)/w}; }
 
 // image -> canvas mapping (contain)
 function fit(p){
@@ -212,18 +237,13 @@ function pointInQuad(pt,q){ // ray-cast
   }
   return inside;
 }
-// invert bilinear quad numerically: find (u,v) such that qpt(q,u,v)=pt
+// inverse of the homography: image point -> (u,v) in the unit square
 function invQuad(q,pt){
-  let u=.5,v=.5;
-  for(let k=0;k<30;k++){
-    const p0=qpt(q,u,v), e=1e-4;
-    const pu=qpt(q,u+e,v), pv=qpt(q,u,v+e);
-    const a=(pu.x-p0.x)/e, b=(pv.x-p0.x)/e, c=(pu.y-p0.y)/e, d=(pv.y-p0.y)/e;
-    const det=a*d-b*c; if(Math.abs(det)<1e-9) break;
-    const dx=pt.x-p0.x, dy=pt.y-p0.y;
-    u+=( d*dx-b*dy)/det; v+=(-c*dx+a*dy)/det;
-  }
-  return {u,v};
+  const {a,b,c,d,e,f,g,h}=homog(q);
+  // inverse of [[a,b,c],[d,e,f],[g,h,1]]
+  const A=e-f*h, B=c*h-b, C=b*f-c*e, D=f*g-d, E=a-c*g, F=c*d-a*f, G=d*h-e*g, Hh=b*g-a*h, I=a*e-b*d;
+  const w=G*pt.x+Hh*pt.y+I;
+  return {u:(A*pt.x+B*pt.y+C)/w, v:(D*pt.x+E*pt.y+F)/w};
 }
 for(const p of Object.values(P)){
   const c=p.canvas;
@@ -247,8 +267,8 @@ for(const p of Object.values(P)){
       if(!pointInQuad(cp,q)) return;
       const {u,v}=invQuad(q,cp);
       if(p.key==='Top'){
-        const R_=+$('rows').value, C_=+$('cols').value;
-        const id=Math.min(R_-1,Math.floor(v*R_))*C_+Math.min(C_-1,Math.floor(u*C_));
+        const L_=topLayout(), r=Math.max(0,Math.min(L_.R-1,Math.floor(v*L_.R))), C_=L_.counts[r];
+        const id=L_.start[r]+Math.max(0,Math.min(C_-1,Math.floor(u*C_)));
         S.off.has(id)?S.off.delete(id):S.off.add(id);
       } else {
         const L=+$('layers').value, i=Math.min(L-1,Math.floor(v*L))+1;
@@ -259,7 +279,7 @@ for(const p of Object.values(P)){
   });
   c.addEventListener('pointermove',e=>{
     if(p.drag<0) return;
-    p.corners[p.drag]=toImg(p,evPt(p,e)); drawAll();
+    const nc=p.corners.slice(); nc[p.drag]=toImg(p,evPt(p,e)); p.corners=nc; drawAll();
   });
   const end=()=>{ if(p.drag>=0){p.drag=-1;} };
   c.addEventListener('pointerup',end); c.addEventListener('pointercancel',end);
@@ -272,7 +292,7 @@ $('autoSide').onclick=()=>autoDetect(P.Side,true);
 // ---------- auto-detect via periodicity of edges in rectified region ----------
 function rectify(p, W, H){
   const im=p.img, oc=document.createElement('canvas');
-  const sc=Math.min(1, 900/Math.max(im.width,im.height));
+  const sc=Math.min(1, 1400/Math.max(im.width,im.height));
   oc.width=Math.round(im.width*sc); oc.height=Math.round(im.height*sc);
   const ox=oc.getContext('2d',{willReadFrequently:true}); ox.drawImage(im,0,0,oc.width,oc.height);
   const src=ox.getImageData(0,0,oc.width,oc.height).data, sw=oc.width, sh=oc.height;
@@ -315,10 +335,18 @@ function countUnits(prof, minN, maxN){
 function autoDetect(p, force){
   if(!p.img||!p.corners||p.corners.length<4) return;
   if(p.key==='Top'){
-    const W=320,H=Math.round(320*quadAspect(p.corners)); const Hc=Math.max(40,Math.min(640,H));
+    const W=480,H=Math.round(480*quadAspect(p.corners)); const Hc=Math.max(60,Math.min(960,H));
     const g=rectify(p,W,Hc);
-    $('cols').value=countUnits(profile(g,W,Hc,'x'),2,30);
-    $('rows').value=countUnits(profile(g,W,Hc,'y'),1,20);
+    const C=countUnits(profile(g,W,Hc,'x'),2,30), R=countUnits(profile(g,W,Hc,'y'),1,20);
+    $('cols').value=C; $('rows').value=R;
+    // count each row strip on its own; keep per-row counts only if rows really differ
+    const per=[];
+    for(let r=0;r<R;r++){
+      const y0=Math.floor(Hc*(r+.15)/R), y1=Math.ceil(Hc*(r+.85)/R), h=y1-y0;
+      per.push(countUnits(profile(g.subarray(y0*W,y1*W),W,h,'x'),Math.max(2,C-4),C+4));
+    }
+    const differ=per.filter(n=>n!==C).length;
+    $('rowCounts').value = (differ>0 && differ<R) ? per.join(',') : '';
   } else {
     const W=200,H=400; const g=rectify(p,W,H);
     $('layers').value=countUnits(profile(g,W,H,'y'),2,30);
@@ -351,20 +379,27 @@ function drawHandles(p,x){
 }
 function scanLine(p,x,yImgFrac){
   const q=p.corners.map(c=>toCv(p,c)), d=window.devicePixelRatio||1;
-  const a=lerp(q[0],q[3],yImgFrac), b=lerp(q[1],q[2],yImgFrac);
-  const g=x.createLinearGradient(0,a.y-20*d,0,a.y);
+  const a=qpt(q,0,yImgFrac), b=qpt(q,1,yImgFrac);
   x.strokeStyle='rgba(62,224,106,.95)'; x.lineWidth=3*d; x.shadowColor=GREEN; x.shadowBlur=14*d;
   x.beginPath(); x.moveTo(a.x-10*d,a.y); x.lineTo(b.x+10*d,b.y); x.stroke(); x.shadowBlur=0;
+}
+// rows may hold different numbers of bricks: counts[r], and cell id = start[r] + c
+function topLayout(){
+  const R=Math.max(1,+$('rows').value||1), C=Math.max(1,+$('cols').value||1);
+  const raw=$('rowCounts').value.split(/[^0-9]+/).filter(Boolean).map(Number);
+  const counts=(raw.length===R&&raw.every(n=>n>=1&&n<=80))?raw:Array(R).fill(C);
+  const start=[]; let t=0; for(const n of counts){ start.push(t); t+=n; }
+  return {R,counts,start,total:t};
 }
 function drawTop(){
   const p=P.Top, x=drawImage(p); if(!p.img) return 0;
   let n=0;
   const ok=p.corners&&p.corners.length===4&&!p.picking;
   if(ok && (p.scanned||S.scanning)){
-    const R=+$('rows').value, C=+$('cols').value, q=p.corners.map(c=>toCv(p,c)), d=window.devicePixelRatio||1;
+    const L_=topLayout(), R=L_.R, q=p.corners.map(c=>toCv(p,c)), d=window.devicePixelRatio||1;
     const vScan=S.scanning?S.u*1.15:2;
-    for(let r=0;r<R;r++) for(let c=0;c<C;c++){
-      const id=r*C+c, cy=(r+.5)/R;
+    for(let r=0;r<R;r++) for(let c=0,C=L_.counts[r];c<C;c++){
+      const id=L_.start[r]+c, cy=(r+.5)/R;
       if(cy>vScan) continue;
       const pad=.04, cell=[qpt(q,(c+pad)/C,(r+pad)/R),qpt(q,(c+1-pad)/C,(r+pad)/R),qpt(q,(c+1-pad)/C,(r+1-pad)/R),qpt(q,(c+pad)/C,(r+1-pad)/R)];
       const off=S.off.has(id);
@@ -412,13 +447,22 @@ function drawSide(){
 let lastTop=0,lastSide=0;
 function drawAll(){ lastTop=drawTop(); lastSide=drawSide(); updateTotals(); }
 function updateTotals(){
-  const total=(+$('rows').value)*(+$('cols').value);
+  const total=topLayout().total;
   const per=lastTop, lay=lastSide;
   $('hTop').textContent=`${per} / ${total}`;
   $('hSide').textContent=lay;
   $('tPer').textContent=per; $('tLay').textContent=lay; $('tTot').textContent=per*lay;
 }
-['rows','cols','layers'].forEach(id=>$(id).addEventListener('input',()=>{S.off.clear();drawAll();}));
+['rows','cols','layers','rowCounts'].forEach(id=>$(id).addEventListener('input',()=>{
+  if(id==='rows'||id==='cols') $('rowCounts').value='';
+  S.off.clear();drawAll();}));
+// −/+ steppers (number spinners are hidden on phones)
+['rows','cols','layers'].forEach(id=>{
+  const inp=$(id), w=document.createElement('span'); w.className='step';
+  const mk=(t,dv)=>{const b=document.createElement('button'); b.type='button'; b.textContent=t;
+    b.onclick=()=>{inp.value=Math.max(+inp.min||1,Math.min(+inp.max||99,(+inp.value||0)+dv)); inp.dispatchEvent(new Event('input')); if(P.Top.scanned||P.Side.scanned){P.Top.scanned=!!P.Top.img;P.Side.scanned=!!P.Side.img;drawAll();}}; return b;};
+  inp.replaceWith(w); w.append(mk('−',-1),inp,mk('+',1));
+});
 
 // ---------- scan animation ----------
 function scan(){
@@ -487,7 +531,7 @@ const aiBtn=$('aiBtn'); aiBtn.hidden=true;
     sampleFn=await claude.use('sample'); if(!sampleFn) return;
     const lim=await sampleFn.limits().catch(()=>null);
     if(!lim||!lim.images) return;
-    AI_OK=true; aiBtn.hidden=false;
+    AI_OK=true; aiBtn.hidden=false; $('aiTop').hidden=false;
   }catch(e){}
 })();
 function imgBlob(im){
@@ -510,7 +554,7 @@ ${hasTop&&hasSide?'Image 1 is the TOP view (looking down at the top layer). Imag
 
 Tasks:
 1. Check whether the bricks are all the same kind/size (uniform), so that counting one layer and multiplying by the number of layers is valid.
-${hasTop?`2. TOP: the top layer is a grid of bricks. Count rows (front-to-back) and columns (left-to-right) of bricks on the top face. Give the 4 corners of the top face of the brick grid as fractions of the image width/height (0..1), in order top-left, top-right, bottom-right, bottom-left. List any missing brick positions as 0-based row-major cell indices (index = row*cols + col).`:''}
+${hasTop?`2. TOP: the top layer is a grid of bricks. Count rows (far-to-near) and, row by row, the bricks in each row (left-to-right); give cols = bricks in a full row. Only count the single top layer of THIS pallet, not neighbouring pallets. Give the 4 corners of the top face of the brick grid as fractions of the image width/height (0..1), in order top-left, top-right, bottom-right, bottom-left. List any missing brick positions as 0-based row-major cell indices (index = row*cols + col).`:''}
 ${hasSide?`3. SIDE: count how many horizontal layers of bricks are stacked (exclude the wooden pallet). Give the 4 corners of the side face of the stack as fractions (0..1): top-left, top-right, bottom-right, bottom-left, with the top edge at the top of the highest layer. If some layers differ (e.g. bricks with visible holes vs solid), list those 1-based layer numbers (from the top) as hole_layers.`:''}
 
 Reply with ONLY this JSON (omit a section if its image is missing):
@@ -526,49 +570,135 @@ function setCorners(p,c){
   p.corners=q; p.picking=false; p.hint.hidden=true; return true;
 }
 const clampInt=(v,a,b)=>Math.max(a,Math.min(b,Math.round(+v)||0));
-aiBtn.onclick=async()=>{
+// rectified (straight-on) colour image of the TOP face, with a margin outside the quad
+const MARGIN=.06;
+function rectifiedTop(grid){
+  const p=P.Top, im=p.img, q=p.corners;
+  const sc=Math.min(1,2200/Math.max(im.width,im.height)), sw=Math.round(im.width*sc), sh=Math.round(im.height*sc);
+  const sc_=document.createElement('canvas'); sc_.width=sw; sc_.height=sh;
+  const sx=sc_.getContext('2d',{willReadFrequently:true}); sx.drawImage(im,0,0,sw,sh);
+  const src=sx.getImageData(0,0,sw,sh).data;
+  let W=1200, H=Math.round(W*quadAspect(q)); if(H>1200){ W=Math.round(W*1200/H); H=1200; } H=Math.max(H,200);
+  const mW=Math.round(W*MARGIN), mH=Math.round(H*MARGIN), OW=W+2*mW, OH=H+2*mH;
+  const c=document.createElement('canvas'); c.width=OW; c.height=OH;
+  const x=c.getContext('2d'), out=x.createImageData(OW,OH), o=out.data;
+  for(let y=0;y<OH;y++) for(let X=0;X<OW;X++){
+    const pt=qpt(q,(X-mW+.5)/W,(y-mH+.5)/H);
+    const ix=Math.round(pt.x*sc), iy=Math.round(pt.y*sc), k=(y*OW+X)*4;
+    if(ix<0||iy<0||ix>=sw||iy>=sh){ o[k]=o[k+1]=o[k+2]=0; o[k+3]=255; continue; }
+    const s=(iy*sw+ix)*4; o[k]=src[s]; o[k+1]=src[s+1]; o[k+2]=src[s+2]; o[k+3]=255;
+  }
+  x.putImageData(out,0,0);
+  if(grid){
+    const L_=topLayout();
+    x.lineWidth=2; x.strokeStyle='#ff00ff'; x.strokeRect(mW,mH,W,H);
+    x.font='bold 15px sans-serif'; x.textBaseline='top';
+    for(let r=0;r<L_.R;r++){
+      const y0=mH+H*r/L_.R, y1=mH+H*(r+1)/L_.R;
+      x.beginPath(); x.moveTo(mW,y0); x.lineTo(mW+W,y0); x.stroke();
+      for(let k=0;k<L_.counts[r];k++){
+        const x0=mW+W*k/L_.counts[r];
+        x.beginPath(); x.moveTo(x0,y0); x.lineTo(x0,y1); x.stroke();
+        const id=L_.start[r]+k; x.fillStyle='#000'; x.fillRect(x0+3,y0+3,x.measureText(id).width+6,18);
+        x.fillStyle='#ff0'; x.fillText(id,x0+6,y0+4);
+      }
+      x.fillStyle='#ff00ff'; x.fillText('R'+(r+1),4,(y0+y1)/2-8);
+    }
+  }
+  return new Promise(res=>c.toBlob(res,'image/jpeg',.9));
+}
+const VERIFY_PROMPT=()=>{ const L_=topLayout(); return `You are checking a brick count on the TOP layer of a brick pallet.
+Image 1: the top face, perspective-corrected (seen straight from above). A ${Math.round(MARGIN*100)}% margin of surrounding area is included around the current selection.
+Image 2: the same image with the CURRENT guess drawn in magenta: an outer box (the selected top face), ${L_.R} rows (labelled R1..), and per-row counts [${L_.counts.join(', ')}] = ${L_.total} bricks. Yellow numbers are 0-based cell ids.
+
+Work carefully:
+1. Look at Image 1 only. Find the real outline of the top layer of bricks. Does the magenta box (Image 2) cut through bricks or include ground/other pallets? Report how far each edge must move, as a fraction of the box's width (left/right) or height (top/bottom): positive = move inward, negative = move outward. Use 0 when an edge is right.
+2. Count the rows of bricks in the top layer.
+3. For EACH row, count the bricks one by one from left to right. Watch for bricks rotated differently, half bricks and gaps.
+4. With your corrected grid in mind, list the 0-based cell ids (row-major, using YOUR row counts) where a brick is missing (empty space).
+5. Check that all bricks look the same size/type.
+
+Reply with ONLY this JSON:
+{"trim":{"left":0,"top":0,"right":0,"bottom":0},"rows":4,"row_counts":[10,10,10,10],"missing":[],"uniform":true,"grid_ok":true,"confidence":"high|medium|low","note_km":"short Khmer note on what you corrected"}`; };
+async function verifyTop(signal){
+  const T=P.Top; if(!T.img||!T.corners||T.corners.length!==4) return null;
+  const imgs=[await rectifiedTop(false), await rectifiedTop(true)];
+  const r=await sampleFn.json(VERIFY_PROMPT(),{images:imgs,signal,modelTier:'complex'});
+  if(!r||typeof r!=='object') return null;
+  // move edges
+  const t=r.trim||{}, cl=v=>Math.max(-.25,Math.min(.25,+v||0));
+  const u0=cl(t.left), v0=cl(t.top), u1=1-cl(t.right), v1=1-cl(t.bottom);
+  if(u0||v0||u1!==1||v1!==1){ const q=T.corners; T.corners=[qpt(q,u0,v0),qpt(q,u1,v0),qpt(q,u1,v1),qpt(q,u0,v1)]; }
+  const rows=clampInt(r.rows,1,60);
+  let rc=Array.isArray(r.row_counts)?r.row_counts.map(n=>clampInt(n,1,80)):[];
+  if(rc.length!==rows) rc=Array(rows).fill(clampInt(rc[0]||+$('cols').value,1,80));
+  $('rows').value=rows;
+  $('cols').value=Math.max(...rc);
+  $('rowCounts').value=rc.every(n=>n===rc[0])?'':rc.join(',');
+  S.off.clear(); const total=rc.reduce((a,b)=>a+b,0);
+  (Array.isArray(r.missing)?r.missing:[]).forEach(i=>{i=Math.round(+i); if(i>=0&&i<total) S.off.add(i);});
+  return r;
+}
+function showResult(r1,r2){
+  const T=P.Top, Sd=P.Side, st=$('aiStatus'), out=$('aiOut');
+  const L_=topLayout(), per=T.img?L_.total-S.off.size:0, lay=Sd.img?+$('layers').value:1;
+  const uni=(r1?r1.uniform:true)!==false && (r2?r2.uniform:true)!==false;
+  const rowsTxt=L_.counts.every(n=>n===L_.counts[0])?`${L_.R} × ${L_.counts[0]}`:L_.counts.join(' + ');
+  st.textContent='រួចរាល់ ✓';
+  out.innerHTML=`<dl>
+    <dt>ឥដ្ឋដូចៗគ្នា?</dt><dd class="${uni?'ok':'bad'}">${uni?'✓ បាទ ដូចគ្នា':'✕ មិនដូចគ្នា – សូមពិនិត្យ'} <small>${esc((r1&&r1.uniform_reason)||'')}</small></dd>
+    ${T.img?`<dt>ឥដ្ឋ/ជាន់</dt><dd>${esc(rowsTxt)}${S.off.size?` − ${S.off.size} ខ្វះ`:''} = <b>${per}</b>${r2?' <span class="ok">(ពិនិត្យ 2 ដង ✓)</span>':''}</dd>`:''}
+    ${Sd.img?`<dt>ជាន់</dt><dd><b>${lay}</b></dd>`:''}
+    <dt>សរុប</dt><dd><b style="color:var(--yellow)">${per} × ${lay} = ${per*lay}</b></dd>
+    <dt>ទំនុកចិត្ត</dt><dd>${esc((r2&&r2.confidence)||(r1&&r1.confidence)||'-')}</dd></dl>
+    ${r1&&r1.note_km?`<div>${esc(r1.note_km)}</div>`:''}
+    ${r2&&r2.note_km?`<div>🔍 ${esc(r2.note_km)}</div>`:''}
+    <div class="small">AI អាចខុស – អាចអូសជ្រុង កែលេខ ឬចុច 🔍 AI ពិនិត្យ TOP ម្តងទៀត។</div>`;
+}
+async function runAI(full){
   if(!sampleFn) return;
   const T=P.Top, Sd=P.Side;
   if(!T.img&&!Sd.img){ flash(T,'សូមថតរូប TOP និង SIDE ជាមុនសិន'); return; }
   const box=$('aiBox'), st=$('aiStatus'), out=$('aiOut'), stop=$('aiStop');
-  box.hidden=false; out.textContent=''; st.textContent='AI កំពុងវិភាគរូប… (Thinking…)';
-  aiBtn.disabled=true; $('scanBtn').disabled=true; stop.hidden=false;
+  box.hidden=false; out.textContent='';
+  aiBtn.disabled=$('aiTop').disabled=$('scanBtn').disabled=true; stop.hidden=false;
   aiCtl=new AbortController(); stop.onclick=()=>aiCtl.abort();
+  let r1=null, r2=null;
   try{
-    const imgs=[]; if(T.img) imgs.push(await imgBlob(T.img)); if(Sd.img) imgs.push(await imgBlob(Sd.img));
-    const r=await sampleFn.json(PROMPT(!!T.img,!!Sd.img),{images:imgs,signal:aiCtl.signal,modelTier:'default'});
-    if(!r||typeof r!=='object') throw {code:'invalid_json'};
-    S.off.clear(); S.holeLayers.clear();
-    if(T.img&&r.top){
-      $('rows').value=clampInt(r.top.rows,1,60); $('cols').value=clampInt(r.top.cols,1,60);
-      setCorners(T,r.top.corners);
-      const n=+$('rows').value*+$('cols').value;
-      (Array.isArray(r.top.missing)?r.top.missing:[]).forEach(i=>{i=Math.round(+i); if(i>=0&&i<n) S.off.add(i);});
+    if(full){
+      st.textContent='① AI កំពុងវិភាគរូប… (Thinking…)';
+      const imgs=[]; if(T.img) imgs.push(await imgBlob(T.img)); if(Sd.img) imgs.push(await imgBlob(Sd.img));
+      r1=await sampleFn.json(PROMPT(!!T.img,!!Sd.img),{images:imgs,signal:aiCtl.signal,modelTier:'default'});
+      if(!r1||typeof r1!=='object') throw {code:'invalid_json'};
+      S.off.clear(); S.holeLayers.clear();
+      if(T.img&&r1.top){
+        $('rows').value=clampInt(r1.top.rows,1,60); $('cols').value=clampInt(r1.top.cols,1,60); $('rowCounts').value='';
+        setCorners(T,r1.top.corners);
+      }
+      if(Sd.img&&r1.side){
+        $('layers').value=clampInt(r1.side.layers,1,80);
+        setCorners(Sd,r1.side.corners);
+        (Array.isArray(r1.side.hole_layers)?r1.side.hole_layers:[]).forEach(i=>{i=Math.round(+i); if(i>=1&&i<=+$('layers').value) S.holeLayers.add(i);});
+      }
+      T.scanned=!!T.img; Sd.scanned=!!Sd.img; drawAll();
     }
-    if(Sd.img&&r.side){
-      $('layers').value=clampInt(r.side.layers,1,80);
-      setCorners(Sd,r.side.corners);
-      (Array.isArray(r.side.hole_layers)?r.side.hole_layers:[]).forEach(i=>{i=Math.round(+i); if(i>=1&&i<=+$('layers').value) S.holeLayers.add(i);});
+    if(T.img){
+      st.textContent='② AI កំពុងពិនិត្យ TOP លម្អិត (រាប់ជួរម្តងមួយៗ)…';
+      try{ r2=await verifyTop(aiCtl.signal); }
+      catch(e){ if(e&&e.code==='cancelled') throw e; if(!full) throw e; }
     }
-    const per=+$('rows').value*+$('cols').value-S.off.size, lay=Sd.img?+$('layers').value:1;
-    const uni=r.uniform!==false;
-    st.textContent='រួចរាល់ ✓';
-    out.innerHTML=`<dl>
-      <dt>ឥដ្ឋដូចៗគ្នា?</dt><dd class="${uni?'ok':'bad'}">${uni?'✓ បាទ ដូចគ្នា':'✕ មិនដូចគ្នា – សូមពិនិត្យ'} <small>${esc(r.uniform_reason||'')}</small></dd>
-      ${T.img?`<dt>ឥដ្ឋ/ជាន់</dt><dd>${esc($('rows').value)} × ${esc($('cols').value)}${S.off.size?` − ${S.off.size} ខ្វះ`:''} = <b>${per}</b></dd>`:''}
-      ${Sd.img?`<dt>ជាន់</dt><dd><b>${lay}</b></dd>`:''}
-      <dt>សរុប</dt><dd><b style="color:var(--yellow)">${per} × ${lay} = ${per*lay}</b></dd>
-      <dt>ទំនុកចិត្ត</dt><dd>${esc(r.confidence||'-')}</dd></dl>
-      ${r.note_km?`<div>${esc(r.note_km)}</div>`:''}
-      <div class="small">AI អាចខុស – អាចអូសជ្រុង ឬកែលេខ ហើយចុច ▶ SCAN ម្តងទៀត។</div>`;
-    aiBtn.disabled=false; stop.hidden=true;
+    showResult(r1,r2);
     scan();
   }catch(e){
-    st.textContent=''; aiBtn.disabled=false; $('scanBtn').disabled=false; stop.hidden=true;
+    st.textContent=''; $('scanBtn').disabled=false;
     out.textContent = e&&e.code==='cancelled' ? 'បានឈប់។' : aiMsg(e&&e.code);
-    if(e&&(e.code==='not_granted'||e.code==='sampling_disabled'||e.code==='images_unavailable')) aiBtn.hidden=true;
+    if(e&&(e.code==='not_granted'||e.code==='sampling_disabled'||e.code==='images_unavailable')) aiBtn.hidden=$('aiTop').hidden=true;
+  }finally{
+    aiBtn.disabled=$('aiTop').disabled=false; stop.hidden=true;
   }
-};
+}
+aiBtn.onclick=()=>runAI(true);
+$('aiTop').onclick=()=>runAI(false);
 
 resize();
 })();
