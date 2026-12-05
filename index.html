@@ -119,7 +119,7 @@
         <label class="num" style="flex:1">ចំនួនក្នុងជួរនីមួយៗ<input type="text" id="rowCounts" inputmode="numeric" placeholder="ឧ. 10,10,10,9 (ទទេ = ដូចគ្នា)" style="flex:1;min-width:0;background:#0e1118;color:var(--text);border:1px solid #33405a;border-radius:6px;padding:7px;font-size:15px"></label>
       </div>
       <div class="row"><button id="aiTop" class="ai" hidden>🔍 AI ពិនិត្យ TOP ម្តងទៀត</button></div>
-      <p class="small">ចុចលើជ្រុងទាំង 4 នៃផ្ទៃខាងលើ (ឆ្វេងលើ → ស្តាំលើ → ស្តាំក្រោម → ឆ្វេងក្រោម)។ អាចអូសជ្រុងដើម្បីកែ។ បន្ទាប់ពី scan ចុចលើប្រអប់ដើម្បីដក/បន្ថែមឥដ្ឋដែលខ្វះ។</p>
+      <p class="small">ចុចលើជ្រុងទាំង 4 នៃផ្ទៃខាងលើ (ឆ្វេងលើ → ស្តាំលើ → ស្តាំក្រោម → ឆ្វេងក្រោម)។ អាចអូសជ្រុងដើម្បីកែ។ បន្ទាប់ពី scan ឥដ្ឋនីមួយៗមាន 1 រង្វង់មានលេខ៖ ចុចលើរង្វង់ដើម្បីលុប ចុចលើឥដ្ឋដែលគ្មានរង្វង់ដើម្បីបន្ថែម។</p>
     </div>
     <div class="card">
       <h2>② SIDE – ចំនួនជាន់</h2>
@@ -150,7 +150,9 @@ function makePanel(key){
            corners:null, picking:false, drag:-1, scanned:false };
 }
 const P = { Top: makePanel('Top'), Side: makePanel('Side') };
-const S = { u:0, scanning:false, raf:0, off:new Set(), holeLayers:new Set() };
+const S = { u:0, scanning:false, raf:0, off:new Set(), holeLayers:new Set(),
+  dots:null }; // dots: one circle per brick on TOP, [{x,y,row}] in image pixels; null = take them from the grid
+function resetTop(){ S.off.clear(); S.dots=null; }
 
 // ---------- geometry ----------
 const lerp = (a,b,t)=>({x:a.x+(b.x-a.x)*t, y:a.y+(b.y-a.y)*t});
@@ -199,8 +201,8 @@ function loadImage(p, src){
   im.onload=()=>{
     p.img=im; p.empty.hidden=true; p.scanned=false;
     p.corners=defaultQuad(im);
-    S.off.clear(); S.u=0;
-    if(p.key==='Top') S.off.clear(); else S.holeLayers.clear();
+    resetTop(); S.u=0;
+    if(p.key==='Top') resetTop(); else S.holeLayers.clear();
     drawAll(); updateTotals();
     flash(p, AI_OK ? 'ចុច 🤖 AI Scan ឬ ✛ កំណត់ជ្រុង 4' : 'ចុច ✛ កំណត់ជ្រុង 4');
   };
@@ -261,16 +263,23 @@ for(const p of Object.values(P)){
     const f=fit(p), R=28*(window.devicePixelRatio||1);
     const idx=p.corners.findIndex(q=>{const s=toCv(p,q);return Math.hypot(s.x-cp.x,s.y-cp.y)<R;});
     if(idx>=0){ p.drag=idx; c.setPointerCapture(e.pointerId); return; }
-    // tap a cell to toggle
+    // TOP: tap a circle to remove it, tap a brick without a circle to add one
+    if(p.scanned && p.key==='Top'){
+      const ip=toImg(p,cp);
+      if(ip.x<0||ip.y<0||ip.x>p.img.width||ip.y>p.img.height) return;
+      const pts=topPoints(); if(!S.dots) S.dots=pts.map(({x,y,row})=>({x,y,row}));
+      const f=fit(p); let best=-1,bd=1e9;
+      pts.forEach((q,i)=>{const d=Math.hypot(q.x-ip.x,q.y-ip.y); if(d<bd){bd=d;best=i;}});
+      if(best>=0 && bd*f.s<=pts[best].r){ S.dots.splice(best,1); }
+      else S.dots.push({x:ip.x,y:ip.y,row:best>=0?nearestRow(ip,pts):0});
+      drawAll(); return;
+    }
+    // SIDE: tap a layer to toggle its colour
     if(p.scanned){
       const q=p.corners.map(x=>toCv(p,x));
       if(!pointInQuad(cp,q)) return;
       const {u,v}=invQuad(q,cp);
-      if(p.key==='Top'){
-        const L_=topLayout(), r=Math.max(0,Math.min(L_.R-1,Math.floor(v*L_.R))), C_=L_.counts[r];
-        const id=L_.start[r]+Math.max(0,Math.min(C_-1,Math.floor(u*C_)));
-        S.off.has(id)?S.off.delete(id):S.off.add(id);
-      } else {
+      {
         const L=+$('layers').value, i=Math.min(L-1,Math.floor(v*L))+1;
         S.holeLayers.has(i)?S.holeLayers.delete(i):S.holeLayers.add(i);
       }
@@ -351,7 +360,7 @@ function autoDetect(p, force){
     const W=200,H=400; const g=rectify(p,W,H);
     $('layers').value=countUnits(profile(g,W,H,'y'),2,30);
   }
-  p.scanned=false; S.off.clear(); updateTotals(); drawAll();
+  p.scanned=false; resetTop(); updateTotals(); drawAll();
   if(force) flash(p,'⚡ Auto រកឃើញ – កែលេខបានបើមិនត្រូវ');
 }
 function quadAspect(q){
@@ -391,31 +400,49 @@ function topLayout(){
   const start=[]; let t=0; for(const n of counts){ start.push(t); t+=n; }
   return {R,counts,start,total:t};
 }
+// the TOP circles, in counting order (row by row, left to right), image pixels, each with a radius in canvas px
+function nearestRow(ip,pts){
+  const q=P.Top.corners, v=invQuad(q,ip).v; let row=0,bd=1e9;
+  for(const p of pts){ const d=Math.abs(invQuad(q,p).v-v); if(d<bd){bd=d;row=p.row;} } return row;
+}
+function topPoints(){
+  const p=P.Top, q=p.corners; let pts=[];
+  if(S.dots){ pts=S.dots.map(d=>({x:d.x,y:d.y,row:d.row|0})); }
+  else { const L_=topLayout();
+    for(let r=0;r<L_.R;r++) for(let c=0,C=L_.counts[r];c<C;c++){
+      if(S.off.has(L_.start[r]+c)) continue;
+      const pt=qpt(q,(c+.5)/C,(r+.5)/L_.R); pts.push({x:pt.x,y:pt.y,row:r}); } }
+  for(const t of pts){ const uv=invQuad(q,t); t.u=uv.u; t.v=uv.v; }
+  pts.sort((a,b)=>a.row-b.row||a.u-b.u);
+  // radius from the distance to the nearest neighbour, so circles follow perspective
+  const f=fit(p), nn=pts.map((a,i)=>{let m=1e9; pts.forEach((b,j)=>{if(i!==j){const d=Math.hypot(a.x-b.x,a.y-b.y); if(d<m)m=d;}}); return m;});
+  const sorted=nn.filter(isFinite).filter(d=>d<1e9).sort((a,b)=>a-b), med=sorted.length?sorted[sorted.length>>1]:Math.min(p.img.width,p.img.height)/8;
+  pts.forEach((t,i)=>{ const d=Math.min(nn[i]<1e9?nn[i]:med, med*1.1);
+    t.r=Math.max(6,d*.42*f.s); t.dup=nn[i]<med*.45; });
+  return pts;
+}
 function drawTop(){
   const p=P.Top, x=drawImage(p); if(!p.img) return 0;
   let n=0;
   const ok=p.corners&&p.corners.length===4&&!p.picking;
   if(ok && (p.scanned||S.scanning)){
-    const L_=topLayout(), R=L_.R, q=p.corners.map(c=>toCv(p,c)), d=window.devicePixelRatio||1;
-    const vScan=S.scanning?S.u*1.15:2;
-    for(let r=0;r<R;r++) for(let c=0,C=L_.counts[r];c<C;c++){
-      const id=L_.start[r]+c, cy=(r+.5)/R;
-      if(cy>vScan) continue;
-      const pad=.04, cell=[qpt(q,(c+pad)/C,(r+pad)/R),qpt(q,(c+1-pad)/C,(r+pad)/R),qpt(q,(c+1-pad)/C,(r+1-pad)/R),qpt(q,(c+pad)/C,(r+1-pad)/R)];
-      const off=S.off.has(id);
-      poly(x,cell);
-      if(off){ x.fillStyle='rgba(255,60,60,.25)'; x.fill(); x.strokeStyle='rgba(255,80,80,.9)'; }
-      else { x.fillStyle='rgba(62,224,106,.12)'; x.fill(); x.strokeStyle=GREEN; n++; }
-      x.lineWidth=1.6*d; x.stroke();
-      const ctr=qpt(q,(c+.5)/C,(r+.5)/R);
-      const cw=Math.hypot(cell[1].x-cell[0].x,cell[1].y-cell[0].y);
-      x.font=`600 ${Math.max(8*d,Math.min(16*d,cw*.38))}px sans-serif`; x.textAlign='center'; x.textBaseline='middle';
-      x.fillStyle='#000a'; x.fillText(off?'✕':n,ctr.x+1,ctr.y+1); x.fillStyle=off?'#ff8080':'#fff'; x.fillText(off?'✕':n,ctr.x,ctr.y);
+    const q=p.corners.map(c=>toCv(p,c)), d=window.devicePixelRatio||1;
+    const vScan=S.scanning?S.u*1.15:9;
+    x.strokeStyle='rgba(62,224,106,.45)'; x.lineWidth=1.5*d; poly(x,q); x.stroke();
+    for(const t of topPoints()){
+      if(t.v>vScan) continue;
+      n++;
+      const c=toCv(p,t), r=t.r;
+      x.beginPath(); x.arc(c.x,c.y,r,0,Math.PI*2);
+      x.fillStyle=t.dup?'rgba(255,60,60,.35)':'rgba(62,224,106,.28)'; x.fill();
+      x.lineWidth=2.4*d; x.strokeStyle=t.dup?'#ff5050':GREEN; x.stroke();
+      const fs=Math.max(9*d,Math.min(18*d,r*.85));
+      x.font=`700 ${fs}px sans-serif`; x.textAlign='center'; x.textBaseline='middle';
+      x.lineWidth=3*d; x.strokeStyle='#000'; x.strokeText(n,c.x,c.y+.5); x.fillStyle='#fff'; x.fillText(n,c.x,c.y+.5);
     }
     if(S.scanning && S.u<1) scanLine(p,x,Math.min(1,S.u*1.15));
   }
-  if(!p.scanned && !S.scanning) drawHandles(p,x);
-  else if(!S.scanning) drawHandles(p,x);
+  if(!S.scanning) drawHandles(p,x);
   return n;
 }
 function drawSide(){
@@ -447,7 +474,7 @@ function drawSide(){
 let lastTop=0,lastSide=0;
 function drawAll(){ lastTop=drawTop(); lastSide=drawSide(); updateTotals(); }
 function updateTotals(){
-  const total=topLayout().total;
+  const total=S.dots?S.dots.length:topLayout().total-S.off.size;
   const per=lastTop, lay=lastSide;
   $('hTop').textContent=`${per} / ${total}`;
   $('hSide').textContent=lay;
@@ -455,7 +482,7 @@ function updateTotals(){
 }
 ['rows','cols','layers','rowCounts'].forEach(id=>$(id).addEventListener('input',()=>{
   if(id==='rows'||id==='cols') $('rowCounts').value='';
-  S.off.clear();drawAll();}));
+  resetTop();drawAll();}));
 // −/+ steppers (number spinners are hidden on phones)
 ['rows','cols','layers'].forEach(id=>{
   const inp=$(id), w=document.createElement('span'); w.className='step';
@@ -482,7 +509,7 @@ function scan(){
   S.raf=requestAnimationFrame(step);
 }
 $('scanBtn').onclick=scan;
-$('resetBtn').onclick=()=>{ cancelAnimationFrame(S.raf); S.scanning=false; S.u=0; S.off.clear(); S.holeLayers.clear();
+$('resetBtn').onclick=()=>{ cancelAnimationFrame(S.raf); S.scanning=false; S.u=0; resetTop(); S.holeLayers.clear();
   for(const p of Object.values(P)){ p.img=null; p.corners=null; p.scanned=false; p.picking=false; p.empty.hidden=false; p.hint.hidden=true; }
   $('prog').style.width='0'; drawAll(); };
 
@@ -572,7 +599,8 @@ function setCorners(p,c){
 const clampInt=(v,a,b)=>Math.max(a,Math.min(b,Math.round(+v)||0));
 // rectified (straight-on) colour image of the TOP face, with a margin outside the quad
 const MARGIN=.06;
-function rectifiedTop(grid){
+function rectifiedTop(grid){ return rectifiedTopGeo(grid).then(g=>g.blob); }
+function rectifiedTopGeo(grid){
   const p=P.Top, im=p.img, q=p.corners;
   const sc=Math.min(1,2200/Math.max(im.width,im.height)), sw=Math.round(im.width*sc), sh=Math.round(im.height*sc);
   const sc_=document.createElement('canvas'); sc_.width=sw; sc_.height=sh;
@@ -589,6 +617,15 @@ function rectifiedTop(grid){
     const s=(iy*sw+ix)*4; o[k]=src[s]; o[k+1]=src[s+1]; o[k+2]=src[s+2]; o[k+3]=255;
   }
   x.putImageData(out,0,0);
+  if(!grid){ // rulers in the margin: fractions of the whole image, to locate bricks
+    x.font='bold 13px sans-serif'; x.fillStyle='#fff'; x.strokeStyle='#fff'; x.lineWidth=1;
+    for(let k=0;k<=10;k++){
+      const X=k/10*OW, Y=k/10*OH, t=(k/10).toFixed(1);
+      x.beginPath(); x.moveTo(X,0); x.lineTo(X,8); x.moveTo(X,OH); x.lineTo(X,OH-8); x.moveTo(0,Y); x.lineTo(8,Y); x.moveTo(OW,Y); x.lineTo(OW-8,Y); x.stroke();
+      x.textAlign=k===0?'left':k===10?'right':'center'; x.textBaseline='top'; x.fillText(t,X,10);
+      x.textAlign='left'; x.textBaseline=k===0?'top':k===10?'bottom':'middle'; if(k>0&&k<10) x.fillText(t,10,Y);
+    }
+  }
   if(grid){
     const L_=topLayout();
     x.lineWidth=2; x.strokeStyle='#ff00ff'; x.strokeRect(mW,mH,W,H);
@@ -605,24 +642,27 @@ function rectifiedTop(grid){
       x.fillStyle='#ff00ff'; x.fillText('R'+(r+1),4,(y0+y1)/2-8);
     }
   }
-  return new Promise(res=>c.toBlob(res,'image/jpeg',.9));
+  return new Promise(res=>c.toBlob(b=>res({blob:b,OW,OH,mW,mH,W,H}),'image/jpeg',.9));
 }
 const VERIFY_PROMPT=()=>{ const L_=topLayout(); return `You are checking a brick count on the TOP layer of a brick pallet.
-Image 1: the top face, perspective-corrected (seen straight from above). A ${Math.round(MARGIN*100)}% margin of surrounding area is included around the current selection.
+Image 1: the top face, perspective-corrected (seen straight from above). A ${Math.round(MARGIN*100)}% margin of surrounding area is included around the current selection. White ruler ticks on the edges mark 0.0 … 1.0 of the image width (top) and height (left).
 Image 2: the same image with the CURRENT guess drawn in magenta: an outer box (the selected top face), ${L_.R} rows (labelled R1..), and per-row counts [${L_.counts.join(', ')}] = ${L_.total} bricks. Yellow numbers are 0-based cell ids.
 
 Work carefully:
 1. Look at Image 1 only. Find the real outline of the top layer of bricks. Does the magenta box (Image 2) cut through bricks or include ground/other pallets? Report how far each edge must move, as a fraction of the box's width (left/right) or height (top/bottom): positive = move inward, negative = move outward. Use 0 when an edge is right.
 2. Count the rows of bricks in the top layer.
 3. For EACH row, count the bricks one by one from left to right. Watch for bricks rotated differently, half bricks and gaps.
-4. With your corrected grid in mind, list the 0-based cell ids (row-major, using YOUR row counts) where a brick is missing (empty space).
-5. Check that all bricks look the same size/type.
+4. Mark EVERY brick of the top layer with exactly ONE point at its centre, as [x,y] fractions (0..1) of Image 1's width and height (use the rulers). Group the points by row (far row first), each row left to right. One point per brick: never two points on one brick, never a point on an empty gap, ground or another pallet. The number of points in each row must equal your count for that row.
+5. List the 0-based cell ids (row-major, using YOUR row counts) where a brick is missing (empty space).
+6. Check that all bricks look the same size/type.
 
 Reply with ONLY this JSON:
-{"trim":{"left":0,"top":0,"right":0,"bottom":0},"rows":4,"row_counts":[10,10,10,10],"missing":[],"uniform":true,"grid_ok":true,"confidence":"high|medium|low","note_km":"short Khmer note on what you corrected"}`; };
+{"trim":{"left":0,"top":0,"right":0,"bottom":0},"rows":4,"row_counts":[10,10,10,10],
+ "bricks":[[[0.12,0.15],[0.2,0.15],"…one [x,y] per brick"],"…one array per row"],"missing":[],"uniform":true,"grid_ok":true,"confidence":"high|medium|low","note_km":"short Khmer note on what you corrected"}`; };
 async function verifyTop(signal){
   const T=P.Top; if(!T.img||!T.corners||T.corners.length!==4) return null;
-  const imgs=[await rectifiedTop(false), await rectifiedTop(true)];
+  const q0=T.corners, geo=await rectifiedTopGeo(false);
+  const imgs=[geo.blob, await rectifiedTop(true)];
   const r=await sampleFn.json(VERIFY_PROMPT(),{images:imgs,signal,modelTier:'complex'});
   if(!r||typeof r!=='object') return null;
   // move edges
@@ -635,25 +675,46 @@ async function verifyTop(signal){
   $('rows').value=rows;
   $('cols').value=Math.max(...rc);
   $('rowCounts').value=rc.every(n=>n===rc[0])?'':rc.join(',');
-  S.off.clear(); const total=rc.reduce((a,b)=>a+b,0);
+  resetTop(); const total=rc.reduce((a,b)=>a+b,0);
   (Array.isArray(r.missing)?r.missing:[]).forEach(i=>{i=Math.round(+i); if(i>=0&&i<total) S.off.add(i);});
+  // one circle per brick from the AI's points (in Image 1 fractions -> u,v of the old quad -> image pixels)
+  const dots=[];
+  if(Array.isArray(r.bricks)) r.bricks.forEach((row,ri)=>{ if(Array.isArray(row)) row.forEach(pt=>{
+    if(!Array.isArray(pt)) return; const fx=+pt[0], fy=+pt[1]; if(!isFinite(fx)||!isFinite(fy)) return;
+    const u=(fx*geo.OW-geo.mW)/geo.W, v=(fy*geo.OH-geo.mH)/geo.H;
+    if(u<-.2||u>1.2||v<-.2||v>1.2) return;
+    const ip=qpt(q0,u,v); dots.push({x:ip.x,y:ip.y,row:ri}); }); });
+  if(dots.length){
+    // merge points that sit on the same brick (closer than ~35% of the usual spacing)
+    const nn=dots.map((a,i)=>Math.min(...dots.map((b,j)=>i===j?1e9:Math.hypot(a.x-b.x,a.y-b.y))));
+    const med=[...nn].sort((a,b)=>a-b)[nn.length>>1]||0, keep=[];
+    for(const d of dots) if(!keep.some(k=>Math.hypot(k.x-d.x,k.y-d.y)<med*.35)) keep.push(d);
+    r._merged=dots.length-keep.length; r._rowSum=total;
+    S.dots=keep; S.off.clear();
+    const per=[]; keep.forEach(d=>per[d.row]=(per[d.row]||0)+1);
+    const pc=per.filter(Boolean);
+    if(pc.length){ $('rows').value=pc.length; $('cols').value=Math.max(...pc); $('rowCounts').value=pc.every(n=>n===pc[0])?'':pc.join(','); }
+  }
   return r;
 }
 function showResult(r1,r2){
   const T=P.Top, Sd=P.Side, st=$('aiStatus'), out=$('aiOut');
-  const L_=topLayout(), per=T.img?L_.total-S.off.size:0, lay=Sd.img?+$('layers').value:1;
+  const L_=topLayout(), per=T.img?(S.dots?S.dots.length:L_.total-S.off.size):0, lay=Sd.img?+$('layers').value:1;
+  const warn=[]; if(r2&&S.dots){ if(r2._rowSum&&r2._rowSum!==S.dots.length) warn.push(`AI រាប់ជួរបាន ${r2._rowSum} តែរង្វង់មាន ${S.dots.length} – សូមពិនិត្យរង្វង់`);
+    if(r2._merged) warn.push(`បានលុបរង្វង់ជាន់គ្នា ${r2._merged}`); }
   const uni=(r1?r1.uniform:true)!==false && (r2?r2.uniform:true)!==false;
   const rowsTxt=L_.counts.every(n=>n===L_.counts[0])?`${L_.R} × ${L_.counts[0]}`:L_.counts.join(' + ');
   st.textContent='រួចរាល់ ✓';
   out.innerHTML=`<dl>
     <dt>ឥដ្ឋដូចៗគ្នា?</dt><dd class="${uni?'ok':'bad'}">${uni?'✓ បាទ ដូចគ្នា':'✕ មិនដូចគ្នា – សូមពិនិត្យ'} <small>${esc((r1&&r1.uniform_reason)||'')}</small></dd>
-    ${T.img?`<dt>ឥដ្ឋ/ជាន់</dt><dd>${esc(rowsTxt)}${S.off.size?` − ${S.off.size} ខ្វះ`:''} = <b>${per}</b>${r2?' <span class="ok">(ពិនិត្យ 2 ដង ✓)</span>':''}</dd>`:''}
+    ${T.img?`<dt>ឥដ្ឋ/ជាន់</dt><dd>${S.dots?`<b>${per}</b> រង្វង់ (1 រង្វង់ = 1 ដុំ)`:`${esc(rowsTxt)}${S.off.size?` − ${S.off.size} ខ្វះ`:''} = <b>${per}</b>`}${r2?' <span class="ok">(ពិនិត្យ 2 ដង ✓)</span>':''}</dd>`:''}
     ${Sd.img?`<dt>ជាន់</dt><dd><b>${lay}</b></dd>`:''}
     <dt>សរុប</dt><dd><b style="color:var(--yellow)">${per} × ${lay} = ${per*lay}</b></dd>
+    ${warn.length?`<dt>⚠</dt><dd class="bad">${warn.map(esc).join('<br>')}</dd>`:''}
     <dt>ទំនុកចិត្ត</dt><dd>${esc((r2&&r2.confidence)||(r1&&r1.confidence)||'-')}</dd></dl>
     ${r1&&r1.note_km?`<div>${esc(r1.note_km)}</div>`:''}
     ${r2&&r2.note_km?`<div>🔍 ${esc(r2.note_km)}</div>`:''}
-    <div class="small">AI អាចខុស – អាចអូសជ្រុង កែលេខ ឬចុច 🔍 AI ពិនិត្យ TOP ម្តងទៀត។</div>`;
+    <div class="small">ពិនិត្យថាឥដ្ឋនីមួយៗមាន 1 រង្វង់។ ចុចលើរង្វង់ដើម្បីលុប ចុចលើឥដ្ឋគ្មានរង្វង់ដើម្បីបន្ថែម។ រង្វង់ក្រហម = អាចជាន់គ្នា។</div>`;
 }
 async function runAI(full){
   if(!sampleFn) return;
@@ -670,7 +731,7 @@ async function runAI(full){
       const imgs=[]; if(T.img) imgs.push(await imgBlob(T.img)); if(Sd.img) imgs.push(await imgBlob(Sd.img));
       r1=await sampleFn.json(PROMPT(!!T.img,!!Sd.img),{images:imgs,signal:aiCtl.signal,modelTier:'default'});
       if(!r1||typeof r1!=='object') throw {code:'invalid_json'};
-      S.off.clear(); S.holeLayers.clear();
+      resetTop(); S.holeLayers.clear();
       if(T.img&&r1.top){
         $('rows').value=clampInt(r1.top.rows,1,60); $('cols').value=clampInt(r1.top.cols,1,60); $('rowCounts').value='';
         setCorners(T,r1.top.corners);
